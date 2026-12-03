@@ -1,0 +1,14 @@
+html { -webkit-text-size-adjust: 100%; }
+.work > *, main > *, .card { min-width: 0; }
+@media (max-width: 860px) {
+  .work { grid-template-columns: minmax(0, 1fr); }
+}
+.sev-note { margin: .35rem 0 .6rem; color: var(--muted); font-size: .9rem; }
+.fsec { margin: .8rem 0; }
+.fsec h4 { margin: 0 0 .2rem; font-size: .85rem; color: var(--muted); font-weight: 600; }
+.fsec p { margin: 0; }
+.snip, .fixcode { margin: .3rem 0 0; padding: .6rem .7rem; overflow-x: auto; background: #f3f6f8; border-radius: 6px; font: 12.5px/1.55 "IBM Plex Mono", monospace; }
+.fixcode { background: #e8f3ec; }
+.finding details { margin: .6rem 0; }
+.finding summary { cursor: pointer; color: var(--accent); }
+.f-head strong { flex: 1 1 12rem; }
