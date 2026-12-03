@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.ai_routes import router as ai_router
 from app.config import get_settings
 from app.errors import AppError, app_error_handler
 from app.ingestion.service import bundle_from_scan, ingest_address, ingest_paste
@@ -15,6 +16,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_exception_handler(AppError, app_error_handler)
+app.include_router(ai_router)
 
 
 @app.get("/health")
