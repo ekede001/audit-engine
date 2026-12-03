@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: audit-engine-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: ETHERSCAN_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        value: '["*"]'
+
+  - type: web
+    name: audit-engine-web
+    runtime: static
+    buildCommand: echo "window.API_URL='$API_URL';" > frontend/config.js
+    staticPublishPath: ./frontend
+    envVars:
+      - key: API_URL
+        value: https://audit-engine-api.onrender.com
