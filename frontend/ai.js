@@ -1,45 +1,76 @@
 "use strict";
-// Adds the Gemini AI review on top of the Slither results. Loads after explain.js.
+// Shows the AI review results (Gemini + static tools) on top of the Slither results. Loads after explain.js.
 
 document.head.append(h("style", {}, `
 .tools { display: flex; flex-wrap: wrap; gap: .35rem; margin: .4rem 0 0; }
 .tool { font-size: .78rem; padding: .05rem .5rem; border-radius: 99px; border: 1px solid var(--line); background: #fff; }
 .tool-gemini { border-color: #6b5bd2; color: #4b3fae; }
-.tool-slither { border-color: var(--accent); color: var(--accent); }
+.tool-slither, .tool-mythril { border-color: var(--accent); color: var(--accent); }
 .tool.agree { background: #e8f3ec; border-color: #7bb893; color: #1d5a37; }
-.tool.review { background: #fff4d6; border-color: #e0b84a; color: #6b4e00; }
+.cls-confirmed { background: #e8f3ec; border-color: #7bb893; color: #1d5a37; font-weight: 600; }
+.cls-likely { background: #fff4d6; border-color: #e0b84a; color: #6b4e00; font-weight: 600; }
+.cls-theoretical { background: #eef1f4; border-color: #aab4c0; color: #4a5766; font-weight: 600; }
+.fsec p.steps { white-space: pre-wrap; }
+.ai-meta { display: block; margin-top: .3rem; }
 `));
 
 const TOOL_NAME = { slither: "Slither", gemini: "Gemini AI", mythril: "Mythril" };
+const CLASS_INFO = {
+  confirmed: ["Confirmed", "Backed by static analysis: a tool flagged it, or its key conditions were checked against the code structure. Not tested with a real exploit."],
+  likely: ["Likely", "Matches your code and looks real, but no static tool confirmed it. Review it by hand."],
+  theoretical: ["Theoretical", "Plausible, but depends on assumptions such as special conditions, other contracts or unusual token behavior."],
+};
 const baseFindingCard = findingCard;
 
+function classChip(f) {
+  const c = CLASS_INFO[f.classification];
+  return c ? h("span", { class: `tool cls-${f.classification}`, title: c[1] }, c[0]) : null;
+}
+
 function aiNote(f) {
-  if (f.agreement === "corroborated") return "Confirmed by more than one tool, so this is very likely real.";
-  if (f.needs_review) return "Found by Gemini AI only. The quoted code matches your source, but AI can be wrong, so check it before acting.";
+  if (f.agreement === "corroborated") return "More than one tool agrees, so this is very likely real.";
+  if (f.needs_review) return "Reported by Gemini AI only. The quoted code matches your source, but AI can be wrong, so check it before acting.";
   return "";
+}
+
+function fsecIf(label, text, cls) {
+  if (!text || /^(none|n\/a)\.?$/i.test(text.trim())) return null;
+  return h("div", { class: "fsec" }, h("h4", {}, label), h("p", cls ? { class: cls } : {}, text));
 }
 
 findingCard = function (f) {
   const tools = f.tools || [];
-  if (!f.explanation && tools.length < 2) return baseFindingCard(f);
+  if (!f.explanation && tools.length < 2) {
+    const card = baseFindingCard(f);
+    const head = card.querySelector && card.querySelector(".f-head");
+    const chip = classChip(f);
+    if (head && chip) head.append(chip);
+    return card;
+  }
   const x = explainFor(f.check);
-  const fromSlither = tools.includes("slither");
-  const abuse = f.exploit_scenario || x.a;
+  const fromStatic = tools.includes("slither") || tools.includes("mythril");
+  const related = (f.functions_involved || []).filter((id) => id !== f.function_id);
   return h("article", { class: `finding sev-${f.severity}` },
     h("div", { class: "f-head" }, h("span", { class: "pill" }, SEV_LABEL[f.severity]), h("strong", {}, f.title || x.t)),
     h("div", { class: "tools" },
+      classChip(f),
       tools.map((t) => h("span", { class: `tool tool-${t}` }, TOOL_NAME[t] || t)),
-      f.agreement === "corroborated" ? h("span", { class: "tool agree" }, "Tools agree") : null,
-      f.needs_review ? h("span", { class: "tool review" }, "AI only: please review") : null),
+      f.agreement === "corroborated" ? h("span", { class: "tool agree" }, "Tools agree") : null),
     h("p", { class: "sev-note" }, `${SEV_MEANING[f.severity] || ""} ${aiNote(f)}`.trim()),
-    fsec("What this is", f.explanation || (fromSlither ? x.w : "No explanation was provided.")),
-    abuse ? fsec("How it could be abused", abuse) : null,
+    fsecIf("What this is", f.explanation || (fromStatic ? x.w : "No explanation was provided.")),
+    related.length ? fsecIf("Other functions involved", related.join(", ")) : null,
+    fsecIf("Rule that gets broken", f.invariant),
+    fsecIf("What an attacker needs first", f.preconditions),
+    fsecIf("How it could be abused", f.exploit_scenario || x.a, "steps"),
+    fsecIf("Effect on funds", f.impact),
     f.vulnerable_code
       ? h("div", { class: "fsec" }, h("h4", {}, `Vulnerable code (lines ${f.start_line}-${f.end_line})`), h("pre", { class: "snip" }, f.vulnerable_code))
       : codeSnippet(f),
-    fsec("How to fix it", f.recommended_fix || (fromSlither ? x.f : "No fix was suggested.")),
+    fsecIf("How to fix it", f.recommended_fix || (fromStatic ? x.f : "No fix was suggested.")),
     !f.recommended_fix && x.c ? h("pre", { class: "fixcode" }, x.c) : null,
-    fromSlither ? h("details", {}, h("summary", {}, "Technical details from Slither"), h("pre", { class: "desc" }, f.description)) : null,
+    f.claims_total ? fsecIf("Checked against the code structure", `${f.claims_verified} of ${f.claims_total} facts behind this finding were confirmed by static analysis.`) : null,
+    f.review_note ? fsecIf("Second-opinion review", f.review_note) : null,
+    fromStatic ? h("details", {}, h("summary", {}, "Technical details from the static tool"), h("pre", { class: "desc" }, f.description)) : null,
     f.start_line ? h("button", { type: "button", onclick: () => focusFinding(f) }, "Show in full code") : null);
 };
 
@@ -47,12 +78,23 @@ function showAiStatus() {
   const a = state.ai;
   if (!a) return;
   const ok = a.status === "ok";
+  const cc = a.classification_counts || {};
   setStatus(ok
-    ? `Analysis complete. Gemini added ${a.added} finding(s) and confirmed ${a.corroborated} from Slither.`
+    ? `Analysis complete. Gemini added ${a.added} finding(s) and confirmed ${a.corroborated} from static analysis.`
     : `Slither results are shown. AI review: ${a.message}`);
-  $("#chips").append(h("span", { class: "muted" }, ok
-    ? `AI review: ${a.added} added, ${a.corroborated} confirmed, ${a.dropped_unverified} dropped (not found in your code)${a.message ? ". " + a.message : ""}`
-    : `AI review unavailable: ${a.message}`));
+  const chip = h("span", { class: "muted ai-meta" });
+  const parts = [];
+  if (ok) {
+    if ((a.protocol_types || []).length) parts.push(`Looks like: ${a.protocol_types.join(", ")}${(a.standards || []).length ? " (" + a.standards.join(", ").toUpperCase() + ")" : ""}.`);
+    if (Object.keys(cc).length) parts.push(`Confirmed ${cc.confirmed || 0}, likely ${cc.likely || 0}, theoretical ${cc.theoretical || 0}. Nothing is exploit-tested.`);
+    const dropped = (a.dropped_unverified || 0) + (a.dropped_refuted || 0) + (a.dropped_by_review || 0);
+    if (dropped) parts.push(`${dropped} AI claim(s) removed because they did not match your code.`);
+    if (a.message) parts.push(a.message);
+  } else {
+    parts.push(`AI review unavailable: ${a.message}`);
+  }
+  chip.textContent = parts.join(" ");
+  $("#chips").append(chip);
 }
 
 run = async function (path, body) {
@@ -69,7 +111,7 @@ run = async function (path, body) {
     const payload = { files: ing.files, entry_file: ing.entry_file, compiler_version: ing.compiler_version };
     state.scan = await api("/scan", payload);
     renderAll();
-    setStatus("Slither done. Asking Gemini for a second opinion (your code is sent to Google's Gemini API)...");
+    setStatus("Slither done. Running the deep AI review across all functions (your code is sent to Google's Gemini API). This can take a minute or two...");
     try {
       const merged = await api("/scan/ai", payload);
       state.scan = merged; state.ai = merged.ai;
@@ -83,3 +125,4 @@ run = async function (path, body) {
     document.querySelectorAll("button.primary").forEach((b) => (b.disabled = false));
   }
 };
+           
