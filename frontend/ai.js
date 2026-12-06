@@ -74,6 +74,68 @@ findingCard = function (f) {
     f.start_line ? h("button", { type: "button", onclick: () => focusFinding(f) }, "Show in full code") : null);
 };
 
+// "How the functions work together": built from whole-contract static analysis, so it also works when the AI step is off.
+const HINT_TEXT = {
+  unguarded_state_writer: "Anyone can call this and it changes saved data",
+  state_write_after_external_call: "Saved data changes after an outside call",
+  asset_movement_without_state_write: "Moves assets without recording it in saved data",
+  asset_intake_without_state_write: "Receives assets without recording it in saved data",
+  shared_state_across_entrypoints: "Saved data changed from several entry points",
+  delegatecall: "Uses delegatecall",
+  uses_tx_origin: "Uses tx.origin",
+  uses_block_timestamp: "Depends on the block time",
+};
+
+function overviewCard() {
+  const a = state.ai || {}, o = a.overview;
+  const shared = (o && o.shared_state) || [], hints = (o && o.observations) || [];
+  const summary = a.protocol_summary, rules = a.invariants || [];
+  if (!shared.length && !hints.length && !summary && !rules.length) return null;
+  const short = (ids) => ids.map((id) => String(id).replace(/^[^.]*\./, "")).join(", ");
+  const rows = shared.map((v) => `${v.variable}: changed by ${short(v.written_by)}`
+    + (v.read_by.length ? `; read by ${short(v.read_by)}` : "")
+    + (v.unguarded_writers.length ? `. Anyone can change it through ${short(v.unguarded_writers)}` : "")
+    + (v.after_call_writers.length ? `. Updated after an outside call in ${short(v.after_call_writers)}` : "") + ".");
+  const notes = hints.map((x) => `${HINT_TEXT[x.kind] || x.kind}: ${short(String(x.function).split(", "))}`);
+  const kinds = (a.protocol_types || []).length ? ` Looks like: ${a.protocol_types.join(", ")}.` : "";
+  return h("details", { class: "fsec", open: "" },
+    h("summary", {}, `How the whole contract fits together (${shared.length} shared variables, ${hints.length} hints)`),
+    summary ? h("div", { class: "fsec" }, h("h4", {}, "What this contract does (AI reading, can be wrong)"), h("p", {}, summary + kinds)) : null,
+    rules.length ? h("div", { class: "fsec" }, h("h4", {}, "Rules it depends on (the findings below try to break these)"), h("ul", {}, rules.map((t) => h("li", {}, t)))) : null,
+    rows.length ? h("div", { class: "fsec" }, h("h4", {}, "Saved data used by more than one function (static analysis)"), h("ul", {}, rows.map((t) => h("li", {}, t)))) : null,
+    notes.length ? h("div", { class: "fsec" }, h("h4", {}, "Things worth checking (hints, not confirmed bugs)"), h("ul", {}, notes.map((t) => h("li", {}, t)))) : null);
+}
+
+// Whole-contract view: every finding at once, so nothing depends on picking a single function.
+const baseRenderFunctions = renderFunctions;
+renderFunctions = function () {
+  baseRenderFunctions();
+  if (state.scan) $("#fn-list").prepend(fnItem("__all", "All findings", "whole contract, every function", countsOf(state.scan.findings)));
+};
+
+const baseRenderFindings = renderFindings;
+renderFindings = function () {
+  if (state.fnId !== "__all" || !state.scan) return baseRenderFindings();
+  const box = $("#findings-list"), title = $("#findings-title");
+  box.replaceChildren();
+  const items = state.scan.findings;
+  title.textContent = `All findings (${items.length})`;
+  const overview = overviewCard();
+  if (overview) box.append(overview);
+  if (!items.length) {
+    box.append(h("p", { class: "hint" }, "No findings were reported. That does not prove the code is safe."));
+    return;
+  }
+  box.append(h("p", { class: "hint" }, "Every finding across the whole contract, most serious first. Tap a function to see only its findings."));
+  for (const f of items) {
+    box.append(h("p", { class: "hint" }, f.function_id ? `In ${f.function_id}` : "Contract-wide"), findingCard(f));
+  }
+};
+
+function showAllByDefault() {
+  if (state.scan && !state.fnId) { state.fnId = "__all"; renderFunctions(); renderFindings(); }
+}
+
 function showAiStatus() {
   const a = state.ai;
   if (!a) return;
@@ -110,7 +172,7 @@ run = async function (path, body) {
     setStatus("Running Slither...");
     const payload = { files: ing.files, entry_file: ing.entry_file, compiler_version: ing.compiler_version };
     state.scan = await api("/scan", payload);
-    renderAll();
+    renderAll(); showAllByDefault();
     setStatus("Slither done. Running the deep AI review across all functions (your code is sent to Google's Gemini API). This can take a minute or two...");
     try {
       const merged = await api("/scan/ai", payload);
@@ -118,11 +180,10 @@ run = async function (path, body) {
     } catch (e) {
       state.ai = { status: "error", message: e.message };
     }
-    renderAll(); showAiStatus();
+    renderAll(); showAllByDefault(); showAiStatus();
   } catch (e) {
     showError(e.message); setStatus("");
   } finally {
     document.querySelectorAll("button.primary").forEach((b) => (b.disabled = false));
   }
 };
-           
