@@ -31,3 +31,4 @@ async def run_engine(root: Path, bundle: SourceBundle) -> dict:
         detail = (data or {}).get("error") if isinstance(data, dict) else None
         raise CompilationError(f"Analysis failed: {detail or stderr.decode(errors='replace')[-500:]}")
     return data
+    
