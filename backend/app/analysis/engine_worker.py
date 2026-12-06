@@ -4,7 +4,7 @@ Facts describe code structure only (state, calls, access checks). They are proto
 import json
 import sys
 
-from app.analysis.slither_worker import _collect_functions, _is_dependency, _mutability, _run_detectors
+from app.analysis.slither_worker import _collect_functions, _is_dependency, _mutability, _run_detectors, open_slither
 
 # Standard token/vault interface function names (EIP-defined), used only to recognise token operations.
 TOKEN_OPS = {
@@ -157,11 +157,9 @@ def extract_facts(sl, ir=None, node_types=None):
 
 
 def main() -> int:
-    from slither import Slither
-
     entry = sys.argv[1]
     try:
-        sl = Slither(entry, solc_args="--allow-paths .")
+        sl = open_slither(entry)
         payload = {"functions": _collect_functions(sl)}
     except Exception as exc:  # compilation errors
         print(json.dumps({"error": str(exc)[-1500:]}))
@@ -180,4 +178,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-    

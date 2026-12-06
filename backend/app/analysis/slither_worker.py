@@ -1,5 +1,29 @@
+"""Runs inside a subprocess (own timeout, own SOLC_VERSION, crash isolation).
+Usage: python -m app.analysis.slither_worker <entry_file> [--detect]   (cwd = workspace)
+Prints one JSON object: {"functions": [...], "detections": [...]} or {"error": "..."}."""
 import json
 import sys
+
+
+SOLC_BASE_ARGS = "--allow-paths ."
+# Large contracts only compile with the optimizer and the IR pipeline; solc's own error message recommends this.
+STACK_RETRY_ARGS = "--optimize --via-ir"
+
+
+def open_slither(entry):
+    """Compile with default settings; if solc reports 'stack too deep', retry with the optimizer and via-IR."""
+    from slither import Slither
+
+    try:
+        return Slither(entry, solc_args=SOLC_BASE_ARGS)
+    except Exception as first:
+        if "stack too deep" not in str(first).lower():
+            raise
+        try:
+            return Slither(entry, solc_args=f"{SOLC_BASE_ARGS} {STACK_RETRY_ARGS}")
+        except Exception as second:
+            raise Exception(f"{second}\n(Retried with --optimize --via-ir after 'stack too deep'. "
+                            "This needs solc 0.8.13 or newer.)") from second
 
 
 def _mutability(fn) -> str:
@@ -56,16 +80,14 @@ def _run_detectors(sl) -> list[dict]:
 
 
 def main() -> int:
-    from slither import Slither
-
     entry = sys.argv[1]
     detect = "--detect" in sys.argv[2:]
     try:
-        sl = Slither(entry, solc_args="--allow-paths .")
+        sl = open_slither(entry)
         payload = {"functions": _collect_functions(sl)}
         if detect:
             payload["detections"] = _run_detectors(sl)
-    except Exception as exc:
+    except Exception as exc:  # compilation / analysis errors
         print(json.dumps({"error": str(exc)[-1500:]}))
         return 1
     print(json.dumps(payload, default=str))
