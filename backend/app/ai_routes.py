@@ -59,6 +59,7 @@ class AIStatus(BaseModel):
     standards: list[str] = []
     observations: int = 0
     classification_counts: dict[str, int] = {}
+    overview: dict = {}                     # how functions share state (works without AI)
 
 
 class AIScanResponse(BaseModel):
