@@ -12,6 +12,17 @@ document.head.append(h("style", {}, `
 .cls-theoretical { background: #eef1f4; border-color: #aab4c0; color: #4a5766; font-weight: 600; }
 .fsec p.steps { white-space: pre-wrap; }
 .ai-meta { display: block; margin-top: .3rem; }
+.src-tools { display: flex; gap: .4rem; }
+.codebox.fullscreen { position: fixed; inset: 0; z-index: 50; margin: 0; border-radius: 0; display: flex; flex-direction: column; padding-top: max(1rem, env(safe-area-inset-top)); }
+.codebox.fullscreen #code { height: auto; flex: 1; min-height: 0; font-size: 14px; }
+#code.wrap .line { width: auto; grid-template-columns: 3.4rem 5px minmax(0, 1fr); }
+#code.wrap .line .tx { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fguide { border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: .8rem; margin-bottom: .8rem; background: #f7fafb; }
+.fguide h3 { margin: 0 0 .3rem; font-size: 1rem; color: var(--ink); }
+.fguide ul, .fguide ol { margin: .2rem 0 0; padding-left: 1.2rem; }
+.fguide li { margin: .15rem 0; }
+.fguide .atk { margin: .3rem 0 .7rem; }
+.fguide .atk p { margin: .15rem 0; }
 `));
 
 const TOOL_NAME = { slither: "Slither", gemini: "Gemini AI", mythril: "Mythril" };
@@ -74,6 +85,125 @@ findingCard = function (f) {
     f.start_line ? h("button", { type: "button", onclick: () => focusFinding(f) }, "Show in full code") : null);
 };
 
+// ---- Source box: expand to full screen, wrap long lines ----
+(function setupSourceTools() {
+  const box = document.querySelector(".codebox");
+  if (!box) return;
+  const bar = box.querySelector(".codebar"), code = document.querySelector("#code");
+  const wrap = h("button", { type: "button" }, "Wrap lines"), big = h("button", { type: "button" }, "Expand");
+  bar.insertBefore(h("div", { class: "src-tools" }, wrap, big), bar.querySelector("#file"));
+  const setBig = (on) => { box.classList.toggle("fullscreen", on); big.textContent = on ? "Close" : "Expand"; document.body.style.overflow = on ? "hidden" : ""; };
+  big.addEventListener("click", () => setBig(!box.classList.contains("fullscreen")));
+  wrap.addEventListener("click", () => { const on = code.classList.toggle("wrap"); wrap.textContent = on ? "Scroll sideways" : "Wrap lines"; });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setBig(false); });
+})();
+
+// ---- Function guide: what it is for, how it works, what is wrong, how it could be abused ----
+const TOKEN_OP_NAMES = new Set(["transfer", "transferFrom", "safeTransfer", "safeTransferFrom", "safeBatchTransferFrom", "approve", "safeApprove", "increaseAllowance", "decreaseAllowance", "mint", "burn", "burnFrom", "deposit", "withdraw", "redeem", "permit", "flashLoan"]);
+
+function devComment(src, startLine) {
+  const lines = src.split("\n"), out = [];
+  for (let i = startLine - 2; i >= 0; i--) {
+    const t = lines[i].trim();
+    if (!t || !(/^(\/\/|\/\*|\*)/.test(t) || t.endsWith("*/"))) break;
+    out.unshift(t.replace(/^(\/\/\/?|\/\*\*?|\*\/|\*)\s?/, "").replace(/\*\/$/, "").trim());
+  }
+  return out.filter(Boolean).join(" ").slice(0, 500);
+}
+
+function stepText(c) {
+  if (c.kind === "internal") return `Runs the internal step ${c.function}().`;
+  if (c.kind === "transfer" || c.kind === "send") return "Sends ETH to an address.";
+  if (c.kind === "low_level") return `Makes a low-level ${c.function}${c.sends_eth ? " and sends ETH with it" : ""}.`;
+  const base = `Calls ${c.target ? c.target + "." : ""}${c.function}()`;
+  return base + (TOKEN_OP_NAMES.has(c.function) ? " (a token operation)." : c.sends_eth ? " and sends ETH." : ".");
+}
+
+function whoCanCall(fn, facts) {
+  if (fn.visibility === "private" || fn.visibility === "internal") return "Only other code inside this contract can call it.";
+  if (!facts) return "Part of the contract's public interface. The access details are still loading.";
+  if (facts.guard === "none") return facts.mutability === "view" || facts.mutability === "pure" ? "Anyone can call it. It only reads data." : "Anyone can call it. No access check was found.";
+  if (facts.guard.startsWith("modifiers")) return `It uses modifiers (${facts.guard.slice(11)}). Check whether they limit who can call it.`;
+  return `Callers are limited by an access check (${facts.guard}).`;
+}
+
+function factsLine(facts) {
+  if (!facts) return "";
+  const parts = [];
+  if (facts.reads.length) parts.push(`Reads: ${facts.reads.join(", ")}.`);
+  if (facts.writes.length) parts.push(`Changes: ${facts.writes.join(", ")}.`);
+  if (facts.writes_after_call.length) parts.push(`Changes ${facts.writes_after_call.join(", ")} after an outside call.`);
+  return parts.join(" ");
+}
+
+function listSec(label, items, ordered) {
+  return h("div", { class: "fsec" }, h("h4", {}, label), h(ordered ? "ol" : "ul", {}, items.map((t) => h("li", {}, t))));
+}
+
+function risksSection(mine, ex) {
+  const rows = [];
+  if (!mine.length) rows.push(h("p", {}, "No findings were reported for this function. That does not prove it is safe."));
+  for (const f of mine) {
+    const how = f.exploit_scenario || explainFor(f.check).a || "";
+    const label = CLASS_INFO[f.classification] ? `, ${CLASS_INFO[f.classification][0].toLowerCase()}` : "";
+    rows.push(h("div", { class: "atk" }, h("strong", {}, `${SEV_LABEL[f.severity]}${label}: ${f.title || explainFor(f.check).t}`), how ? h("p", { class: "steps" }, how) : null));
+  }
+  for (const r of (ex && ex.risks) || []) {
+    rows.push(h("div", { class: "atk" }, h("strong", {}, `AI: ${r.title}`),
+      r.how_attacker_exploits.length ? h("p", { class: "steps" }, r.how_attacker_exploits.map((x, i) => `${i + 1}. ${x}`).join("\n")) : null,
+      r.effect_on_funds ? h("p", {}, `Effect on funds: ${r.effect_on_funds}`) : null,
+      r.fix ? h("p", {}, `Fix: ${r.fix}`) : null));
+  }
+  return h("div", { class: "fsec" }, h("h4", {}, "Vulnerabilities found and how an attacker could use them"), rows);
+}
+
+function explainButton(fn, res) {
+  if (res.status === "ok") return null;
+  const busy = res.status === "loading";
+  return h("div", { class: "fsec" },
+    h("button", Object.assign({ type: "button", onclick: () => fetchExplain(fn) }, busy ? { disabled: "" } : {}),
+      busy ? "Asking Gemini..." : res.status ? "Try the AI explanation again" : "Explain this function with AI"),
+    h("p", { class: "hint" }, res.status && !busy ? (res.message || "The AI explanation failed.") : "Gemini reads this function and the whole contract, then explains it in plain language. Your code is sent to Google's Gemini API."));
+}
+
+function functionGuide(fn) {
+  const facts = (((state.ai || {}).overview || {}).functions || {})[fn.id];
+  const mine = state.scan.findings.filter((f) => f.function_id === fn.id || (f.functions_involved || []).includes(fn.id));
+  const res = (state.fnAI || {})[fn.id] || {};
+  const ex = res.status === "ok" ? res.explanation : null;
+  const steps = facts ? [...new Set((facts.calls || []).slice().sort((a, b) => (a.line || 0) - (b.line || 0)).map(stepText))].slice(0, 12) : [];
+  return h("section", { class: "fguide" },
+    h("h3", {}, `Function guide: ${fn.name}()`),
+    h("div", { class: "tools" }, h("span", { class: "tool" }, `${fn.visibility} ${fn.mutability}`), h("span", { class: "tool" }, mine.length ? `${mine.length} finding(s)` : "no findings")),
+    fsecIf("What the developers wrote about it", devComment(state.ingest.files[fn.file] || "", fn.start_line)),
+    ex ? fsecIf("What it is meant to do (AI)", ex.purpose) : null,
+    fsecIf("Who can call it", (ex && ex.who_can_call) || whoCanCall(fn, facts)),
+    fsecIf("What it reads and changes", factsLine(facts)),
+    ex && ex.how_it_works.length ? listSec("How it works, step by step (AI)", ex.how_it_works, true) : steps.length ? listSec("What the code does, in order", steps, true) : null,
+    risksSection(mine, ex),
+    ex && ex.things_to_check.length ? listSec("What to check (AI)", ex.things_to_check, false) : null,
+    explainButton(fn, res));
+}
+
+async function fetchExplain(fn) {
+  state.fnAI = state.fnAI || {};
+  state.fnAI[fn.id] = { status: "loading" };
+  renderFindings();
+  const facts = (((state.ai || {}).overview || {}).functions || {})[fn.id];
+  const findings = state.scan.findings.filter((f) => f.function_id === fn.id || (f.functions_involved || []).includes(fn.id)).slice(0, 8)
+    .map((f) => ({ title: f.title, severity: f.severity, description: (f.explanation || f.description || "").slice(0, 400), exploit_scenario: (f.exploit_scenario || "").slice(0, 400) }));
+  const context = [whoCanCall(fn, facts), factsLine(facts)].filter(Boolean);
+  try {
+    state.fnAI[fn.id] = await api("/explain/function", {
+      files: state.ingest.files, entry_file: state.ingest.entry_file, function_id: fn.id, file: fn.file,
+      start_line: fn.start_line, end_line: fn.end_line, findings, context,
+    });
+  } catch (e) {
+    state.fnAI[fn.id] = { status: "error", message: e.message };
+  }
+  if (state.fnId === fn.id) renderFindings();
+}
+
 // "How the functions work together": built from whole-contract static analysis, so it also works when the AI step is off.
 const HINT_TEXT = {
   unguarded_state_writer: "Anyone can call this and it changes saved data",
@@ -115,6 +245,12 @@ renderFunctions = function () {
 
 const baseRenderFindings = renderFindings;
 renderFindings = function () {
+  if (state.scan && state.fnId && state.fnId !== "__all" && state.fnId !== "__contract") {
+    baseRenderFindings();
+    const fn = state.ingest.functions.find((f) => f.id === state.fnId);
+    if (fn) $("#findings-list").prepend(functionGuide(fn));
+    return;
+  }
   if (state.fnId !== "__all" || !state.scan) return baseRenderFindings();
   const box = $("#findings-list"), title = $("#findings-title");
   box.replaceChildren();
@@ -161,7 +297,7 @@ function showAiStatus() {
 
 run = async function (path, body) {
   showError(""); $("#results").hidden = true;
-  Object.assign(state, { ingest: null, scan: null, ai: null, fnId: null, file: null, focus: null });
+  Object.assign(state, { ingest: null, scan: null, ai: null, fnId: null, file: null, focus: null, fnAI: {} });
   document.querySelectorAll("button.primary").forEach((b) => (b.disabled = true));
   try {
     setStatus("Fetching source and listing functions. If the server was idle this can take a minute...");
