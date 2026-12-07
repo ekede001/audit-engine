@@ -184,7 +184,17 @@ def analyze_cross_function(facts) -> dict:
     return {"variables": variables, "observations": obs}
 
 
-def build_overview(analysis, cap=25) -> dict:
+def _guard_text(f) -> str:
+    if f.get("is_protected"):
+        return "protected"
+    if f.get("checks_msg_sender"):
+        return "msg.sender check"
+    if f.get("modifiers"):
+        return "modifiers: " + ", ".join(f["modifiers"][:4])
+    return "none"
+
+
+def build_overview(analysis, facts=None, cap=25) -> dict:
     """Plain summary of how functions share state, for the UI (works without any AI)."""
     shared = []
     for v, s in analysis["variables"].items():
@@ -193,7 +203,15 @@ def build_overview(analysis, cap=25) -> dict:
         shared.append({"variable": v, "written_by": s["writers"], "read_by": [r for r in s["readers"] if r not in s["writers"]],
                        "unguarded_writers": s["unguarded_writers"], "after_call_writers": s["after_call_writers"]})
     shared.sort(key=lambda x: -(len(x["unguarded_writers"]) + len(x["after_call_writers"])))
-    return {"shared_state": shared[:cap], "observations": analysis["observations"][:cap]}
+    functions = {}
+    for f in (facts or {}).get("functions", [])[:200]:
+        functions[f["id"]] = {
+            "visibility": f["visibility"], "mutability": f["mutability"], "guard": _guard_text(f),
+            "reads": f["reads"][:20], "writes": f["writes"][:20], "writes_after_call": f["writes_after_call"][:20],
+            "calls": f["calls"][:20], "eth_out": f["eth_out"], "token_ops": f["token_ops"],
+            "solidity_vars": f["solidity_vars"], "has_loop": f["has_loop"], "has_assembly": f["has_assembly"],
+        }
+    return {"shared_state": shared[:cap], "observations": analysis["observations"][:cap], "functions": functions}
 
 
 def render_facts(facts, analysis, max_chars) -> tuple:
@@ -548,7 +566,7 @@ async def run_audit(files, entry_file, functions, base_findings, facts=None, *, 
     meta["facts_available"] = fi["available"]
     if analysis:
         meta["observations"] = len(analysis["observations"])
-        meta["overview"] = build_overview(analysis)
+        meta["overview"] = build_overview(analysis, facts)
         meta["standards"] = sorted({s for c in facts["contracts"] for s in detect_standards([a["sig"] for a in c["abi"]])})
     key = env.get("GEMINI_API_KEY", "").strip()
     if not key:

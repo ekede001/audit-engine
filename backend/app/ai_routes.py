@@ -10,12 +10,16 @@ from app.analysis.findings import normalize_findings
 from app.analysis.functions import to_functions
 from app.analysis.workspace import workspace
 from app.audit_engine import run_audit
+from app.config import get_settings
+from app.errors import InvalidInput
+from app.function_explain import explain_function
 from app.ingestion.service import bundle_from_scan
 from app.schemas import Finding, FunctionInfo, ScanRequest
 from app.services.pipeline import run_scan_pipeline
 
 router = APIRouter()
 _limiter = RateLimiter(limit=int(os.environ.get("AI_RATE_LIMIT_PER_HOUR", "20")), window_s=3600)
+_explain_limiter = RateLimiter(limit=int(os.environ.get("AI_EXPLAIN_LIMIT_PER_HOUR", "60")), window_s=3600)
 
 
 class AIFinding(Finding):
@@ -103,3 +107,30 @@ async def scan_with_ai(req: ScanRequest, request: Request) -> AIScanResponse:
     return AIScanResponse(
         functions=functions, findings=[AIFinding(**f) for f in merged], summary=summary, by_function=by_function,
         dependency_findings_hidden=hidden, ai=AIStatus(**meta))
+
+
+class ExplainRequest(BaseModel):
+    files: dict[str, str]
+    entry_file: str
+    function_id: str
+    file: str
+    start_line: int
+    end_line: int
+    findings: list[dict] = []
+    context: list[str] = []
+
+
+class ExplainResponse(BaseModel):
+    status: str                            # ok | disabled | error | timeout | rate_limited
+    message: str = ""
+    model: str = ""
+    explanation: dict | None = None        # purpose, who_can_call, how_it_works, risks, things_to_check
+
+
+@router.post("/explain/function", response_model=ExplainResponse)
+async def explain_one_function(req: ExplainRequest, request: Request) -> ExplainResponse:
+    """Gemini explains one function: what it is for, how it works, and how its findings could be abused."""
+    if sum(len(s) for s in req.files.values()) > get_settings().max_source_bytes:
+        raise InvalidInput("Source is too large.")
+    result = await explain_function(req.model_dump(), allowed=_explain_limiter.allow(_client_ip(request)))
+    return ExplainResponse(**result)
