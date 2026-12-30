@@ -11,6 +11,7 @@ from app.analysis.functions import to_functions
 from app.analysis.workspace import workspace
 from app.audit_engine import run_audit
 from app.config import get_settings
+from app.contract_explain import explain_contract
 from app.errors import InvalidInput
 from app.function_explain import explain_function
 from app.ingestion.service import bundle_from_scan
@@ -133,4 +134,20 @@ async def explain_one_function(req: ExplainRequest, request: Request) -> Explain
     if sum(len(s) for s in req.files.values()) > get_settings().max_source_bytes:
         raise InvalidInput("Source is too large.")
     result = await explain_function(req.model_dump(), allowed=_explain_limiter.allow(_client_ip(request)))
+    return ExplainResponse(**result)
+
+
+class ContractExplainRequest(BaseModel):
+    files: dict[str, str]
+    entry_file: str
+    functions: list[str] = []
+    hints: list[str] = []
+
+
+@router.post("/explain/contract", response_model=ExplainResponse)
+async def explain_whole_contract(req: ContractExplainRequest, request: Request) -> ExplainResponse:
+    """Gemini explains what the whole contract does, in plain language."""
+    if sum(len(s) for s in req.files.values()) > get_settings().max_source_bytes:
+        raise InvalidInput("Source is too large.")
+    result = await explain_contract(req.model_dump(), allowed=_explain_limiter.allow(_client_ip(request)))
     return ExplainResponse(**result)
